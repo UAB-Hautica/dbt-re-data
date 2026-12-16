@@ -23,6 +23,10 @@ vars:
 
   re_data:alerting_z_score: 3
 
+  # false: nulls/missing percent use the standard anomaly detector (z-score)
+  # true:  nulls/missing percent use the structural + absolute-change detectors
+  re_data:use_custom_null_anomaly_detection: false
+
   re_data:save_test_history: false
   re_data:show_warns_as_alerts: false
 

@@ -4,10 +4,20 @@
     )
 }}
 
--- Standard z-score anomalies for all metrics EXCEPT missing/nulls percent.
--- Those metrics produce false positives on consistently sparse columns
+{#
+    re_data:use_custom_null_anomaly_detection (default false)
+      false -> original re_data behaviour: every metric, including
+               global__missing_percent / global__nulls_percent, goes through
+               the configured anomaly detector (z_score / modified_z_score / boxplot).
+      true  -> missing/nulls percent metrics are excluded from the z-score detector
+               and handled by the structural + absolute-change detectors below.
+#}
+{% set use_custom_null_detection = var('re_data:use_custom_null_anomaly_detection', false) %}
+
+-- Standard anomalies (z-score / modified z-score / boxplot).
+-- When custom null detection is enabled, missing/nulls percent metrics are excluded:
+-- they produce false positives on consistently sparse columns
 -- (tiny fluctuations look anomalous because stddev ≈ 0, inflating the z-score).
--- They are handled below with a structural boundary detector.
 with standard_anomalies as (
     select
         z.id,
@@ -40,8 +50,10 @@ with standard_anomalies as (
         and {{ split_and_return_nth_value('table_name', '.', 2) }} = m.schema
         and {{ split_and_return_nth_value('table_name', '.', 3) }} = m.name
     where
-        z.metric not in ('global__missing_percent', 'global__nulls_percent')
-        and case
+        {% if use_custom_null_detection %}
+        z.metric not in ('global__missing_percent', 'global__nulls_percent') and
+        {% endif %}
+        case
             when (lower(coalesce({{ json_extract('m.anomaly_detector', 'direction') }}, 'both')) = 'up' and z.last_value > z.last_avg)
                 or (lower(coalesce({{ json_extract('m.anomaly_detector', 'direction') }}, 'both')) = 'down' and z.last_value < z.last_avg)
                 or (lower(coalesce({{ json_extract('m.anomaly_detector', 'direction') }}, 'both')) != 'up' and lower(coalesce({{ json_extract('m.anomaly_detector', 'direction') }}, 'both')) != 'down')
@@ -61,7 +73,10 @@ with standard_anomalies as (
                 end
             else false
         end
-),
+)
+
+{% if use_custom_null_detection %}
+,
 
 -- Structural nullability anomalies: fires only when a column crosses the
 -- near-0% ↔ near-100% null boundary.
@@ -191,9 +206,12 @@ null_absolute_anomalies as (
             )
         )
 )
+{% endif %}
 
 select * from standard_anomalies
+{% if use_custom_null_detection %}
 union all
 select * from null_structural_anomalies
 union all
 select * from null_absolute_anomalies
+{% endif %}
