@@ -91,7 +91,6 @@ null_metrics as (
         m.metric,
         m.last_value,
         s.last_avg,
-        s.last_median,
         m.interval_length_sec,
         m.computed_on
     from {{ ref('re_data_last_metrics') }} m
@@ -107,7 +106,6 @@ null_metrics as (
         m.metric in ('global__missing_percent', 'global__nulls_percent')
         and m.column_name is not null
         and s.last_avg    is not null
-        and s.last_median is not null
         and m.last_value  is not null
 ),
 
@@ -160,11 +158,9 @@ null_structural_anomalies as (
 ),
 
 -- Absolute-change detector: fires when the NULL rate shifts by ≥ N percentage
--- points vs the rolling MEDIAN, catching meaningful mid-range moves (e.g. 5% → 50%)
+-- points vs the rolling average, catching meaningful mid-range moves (e.g. 5% → 50%)
 -- that the structural detector would miss.
 -- Cases already caught by the structural detector are excluded to avoid duplicates.
--- The median (not the average) is used so that after a lasting level shift the
--- baseline moves to the new level sooner, and a few extreme days don't pull it.
 -- Threshold configurable via re_data:null_anomaly_absolute_threshold (default 20).
 null_absolute_anomalies as (
     select
@@ -177,7 +173,7 @@ null_absolute_anomalies as (
         cast(null as {{ string_type() }})   as anomaly_detector,
         last_value,
         last_avg,
-        last_median,
+        cast(null as {{ numeric_type() }})  as last_median,
         cast(null as {{ numeric_type() }})  as last_stddev,
         cast(null as {{ numeric_type() }})  as last_median_absolute_deviation,
         cast(null as {{ numeric_type() }})  as last_mean_absolute_deviation,
@@ -190,14 +186,14 @@ null_absolute_anomalies as (
         interval_length_sec,
         computed_on,
         metric || '(' || column_name || ') changed by '
-            || cast(round(abs(last_value - last_median), 1) as {{ string_type() }}) || ' pp'
-            || ' — was median ' || cast(round(last_median, 1) as {{ string_type() }}) || '% null'
+            || cast(round(abs(last_value - last_avg), 1) as {{ string_type() }}) || ' pp'
+            || ' — was avg ' || cast(round(last_avg, 1) as {{ string_type() }}) || '% null'
             || ', now ' || cast(round(last_value, 1) as {{ string_type() }}) || '% null'
                                             as message,
         cast(round(last_value, 2) as {{ string_type() }}) || '%' as last_value_text
     from null_metrics
     where
-        abs(last_value - last_median) >= {{ var('re_data:null_anomaly_absolute_threshold', 20) }}
+        abs(last_value - last_avg) >= {{ var('re_data:null_anomaly_absolute_threshold', 20) }}
         -- Skip rows already reported by the structural detector
         and not (
             (
